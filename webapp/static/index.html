@@ -72,9 +72,9 @@
               <select id="historyPeriod">
                 <option value="today">Сегодня</option>
                 <option value="week">Неделя</option>
-                <option value="month" selected>Месяц</option>
+                <option value="month">Месяц</option>
                 <option value="year">Год</option>
-                <option value="all">Всё время</option>
+                <option value="all" selected>Всё время</option>
                 <option value="custom">Свой период</option>
               </select>
             </label>
@@ -104,6 +104,24 @@
 
         <div class="card summary-card" id="historySummary"></div>
         <ul class="op-list" id="historyList"></ul>
+        <button type="button" id="historyMore" class="secondary hidden">Показать ещё</button>
+      </section>
+
+      <!-- Категории -->
+      <section id="tab-categories" class="tab-panel">
+        <div class="card">
+          <div class="segmented" id="manageTypeSwitch">
+            <button type="button" data-manage-type="expense" class="active">Расходы</button>
+            <button type="button" data-manage-type="income">Доходы</button>
+          </div>
+          <form id="catForm" class="cat-form" autocomplete="off">
+            <input id="catName" type="text" placeholder="Название категории" maxlength="64" required>
+            <input id="catEmoji" type="text" placeholder="Эмодзи" maxlength="16">
+            <button type="submit" class="primary" id="catAddBtn">Добавить</button>
+          </form>
+          <p class="form-hint" id="catHint"></p>
+        </div>
+        <ul class="cat-list" id="catList"></ul>
       </section>
 
       <!-- Аналитика -->
@@ -168,6 +186,9 @@
       </button>
       <button type="button" class="tab" data-tab="history">
         <span class="tab-icon">☰</span><span>История</span>
+      </button>
+      <button type="button" class="tab" data-tab="categories">
+        <span class="tab-icon">🗂</span><span>Категории</span>
       </button>
       <button type="button" class="tab" data-tab="analytics">
         <span class="tab-icon">◔</span><span>Аналитика</span>

@@ -3,7 +3,16 @@
 import re
 from datetime import datetime, timedelta
 
-from database import get_category_totals, get_operations, get_totals
+from database import (
+    get_categories,
+    get_category_totals,
+    get_operations,
+    get_setting,
+    get_totals,
+    list_categories,
+    set_setting,
+    upsert_category,
+)
 
 # ---------------------------------------------------------------------------
 # Парсинг сообщений
@@ -31,6 +40,16 @@ CATEGORY_EMOJI = {
     "подработка": "🛠", "фриланс": "💻", "кэшбек": "💳", "кэшбэк": "💳",
     "прочее": "📦", "другое": "📦", "разное": "📦",
 }
+
+# Категории, которые создаются у нового пользователя автоматически.
+DEFAULT_EXPENSE = [
+    "еда", "продукты", "кафе", "транспорт", "такси", "жильё", "коммуналка",
+    "связь", "развлечения", "здоровье", "одежда", "образование", "подарки",
+    "путешествия", "животные", "прочее",
+]
+DEFAULT_INCOME = [
+    "зарплата", "доход", "бонус", "подработка", "фриланс", "кэшбек", "прочее",
+]
 
 
 def parse_operation(text: str) -> dict | None:
@@ -127,6 +146,40 @@ def fmt_dt_short(iso_str: str) -> str:
 
 def category_emoji(category: str) -> str:
     return CATEGORY_EMOJI.get(category, "📦")
+
+
+def normalize_category(name: str) -> str:
+    """Приводит название категории к единому виду."""
+    return " ".join(name.strip().lower().split())
+
+
+async def ensure_user_categories(user_id: int) -> None:
+    """Готовит категории пользователя к просмотру и редактированию.
+
+    При первом обращении создаёт набор категорий по умолчанию, а также
+    добавляет в таблицу категории, которые уже встречаются в операциях.
+    """
+    seeded = await get_setting(user_id, "categories_seeded")
+    rows = await list_categories(user_id)
+
+    if not seeded:
+        # Существующие категории не трогаем: upsert с update_emoji=False.
+        for name in DEFAULT_EXPENSE:
+            await upsert_category(user_id, "expense", name, category_emoji(name))
+        for name in DEFAULT_INCOME:
+            await upsert_category(user_id, "income", name, category_emoji(name))
+        await set_setting(user_id, "categories_seeded", "1")
+        rows = await list_categories(user_id)
+
+    existing = {(row["type"], row["name"]) for row in rows}
+    used = await get_categories(user_id)
+    for row in used:
+        key = (row["type"], row["category"])
+        if key not in existing:
+            await upsert_category(
+                user_id, row["type"], row["category"], category_emoji(row["category"])
+            )
+            existing.add(key)
 
 
 # ---------------------------------------------------------------------------
@@ -226,6 +279,35 @@ async def build_categories_report(
         )
     lines.append(f"\nИтого: {fmt_money(total)}")
     return "\n".join(lines)
+
+
+async def build_operations_list(user_id: int) -> list[str]:
+    """Полный список всех операций с номерами (для команды /operations).
+
+    Возвращает список сообщений, чтобы не превысить лимит Telegram (4096
+    символов) при большом количестве операций.
+    """
+    ops = await get_operations(user_id)
+    if not ops:
+        return ["📭 Операций пока нет."]
+
+    header = f"📋 Все операции: {len(ops)}"
+    chunks: list[str] = []
+    current = header
+    for op in ops:
+        sign = "−" if op["type"] == "expense" else "+"
+        line = (
+            f"№{op['id']} {category_emoji(op['category'])} {op['category']} — "
+            f"{sign}{fmt_money(op['amount'])} · {fmt_dt(op['created_at'])}"
+        )
+        if op["comment"]:
+            line += f" · {op['comment']}"
+        if len(current) + len(line) + 1 > 3500:
+            chunks.append(current)
+            current = "📋 Продолжение:"
+        current += "\n" + line
+    chunks.append(current)
+    return chunks
 
 
 async def build_balance_report(user_id: int) -> str:

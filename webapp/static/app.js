@@ -13,8 +13,18 @@ const state = {
   selectedCategory: "",
   categories: { expense: [], income: [] },
   catType: "expense",
+  manage: { type: "expense", editingId: null },
   bucket: "auto",
-  history: { period: "month", type: "all", category: "" },
+  history: {
+    period: "all",
+    type: "all",
+    category: "",
+    items: [],
+    offset: 0,
+    limit: 100,
+    hasMore: false,
+    loading: false,
+  },
   analytics: { period: "month" },
   charts: { category: null, trend: null },
 };
@@ -126,7 +136,13 @@ async function api(path, options = {}) {
   }
   if (!response.ok) {
     const detail = data && data.detail;
-    throw new Error(typeof detail === "string" ? detail : "Ошибка запроса");
+    let message = typeof detail === "string" ? detail : "Ошибка запроса";
+    if (response.status === 401 && !(tg && tg.initData)) {
+      message =
+        "Нет доступа: откройте приложение через Telegram или включите " +
+        "WEBAPP_DEV_MODE=1 в .env для локальной отладки.";
+    }
+    throw new Error(message);
   }
   return data;
 }
@@ -195,6 +211,7 @@ async function loadCategories() {
   state.categories = await api("/categories");
   renderChips();
   fillHistoryCategories();
+  renderManageCategories();
 }
 
 function renderChips() {
@@ -243,6 +260,164 @@ function fillHistoryCategories() {
     });
   select.value = merged.has(previous) ? previous : "";
   state.history.category = select.value;
+}
+
+/* ------------------------------------------------------------------ */
+/* Управление категориями                                              */
+/* ------------------------------------------------------------------ */
+
+function renderManageCategories() {
+  const list = document.getElementById("catList");
+  if (!list) return;
+  const items = state.categories[state.manage.type] || [];
+  if (!items.length) {
+    list.innerHTML = '<li class="empty">Категорий пока нет. Добавьте первую выше.</li>';
+    return;
+  }
+  list.innerHTML = items
+    .map((item) => {
+      if (item.id === state.manage.editingId) {
+        return `<li class="cat-item editing" data-id="${item.id}">
+          <input class="cat-edit-emoji" id="editEmoji-${item.id}" type="text"
+                 maxlength="16" value="${escapeHtml(item.emoji)}" aria-label="Эмодзи">
+          <input class="cat-edit-name" id="editName-${item.id}" type="text"
+                 maxlength="64" value="${escapeHtml(item.name)}" aria-label="Название категории">
+          <div class="cat-actions">
+            <button type="button" class="cat-save" data-save="${item.id}" aria-label="Сохранить">✓</button>
+            <button type="button" class="cat-cancel" data-cancel="${item.id}" aria-label="Отмена">✕</button>
+          </div>
+        </li>`;
+      }
+      const meta = item.count
+        ? `${item.count} опер. · ${money(item.total)}`
+        : "не используется";
+      return `<li class="cat-item" data-id="${item.id}">
+        <div class="cat-emoji">${escapeHtml(item.emoji)}</div>
+        <div class="cat-main">
+          <div class="cat-name">${escapeHtml(item.name)}</div>
+          <div class="cat-meta">${meta}</div>
+        </div>
+        <button type="button" class="cat-edit" data-edit="${item.id}" aria-label="Изменить">✎</button>
+        <button type="button" class="cat-del" data-delcat="${item.id}" aria-label="Удалить">✕</button>
+      </li>`;
+    })
+    .join("");
+}
+
+function setupCategories() {
+  document.getElementById("manageTypeSwitch").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-manage-type]");
+    if (!button) return;
+    state.manage.type = button.dataset.manageType;
+    state.manage.editingId = null;
+    document.querySelectorAll("#manageTypeSwitch button").forEach((item) => {
+      item.classList.toggle("active", item === button);
+    });
+    renderManageCategories();
+  });
+
+  document.getElementById("catForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const hint = document.getElementById("catHint");
+    const button = document.getElementById("catAddBtn");
+    hint.textContent = "";
+    hint.classList.remove("error");
+
+    const name = document.getElementById("catName").value.trim();
+    const emoji = document.getElementById("catEmoji").value.trim();
+    if (!name) {
+      hint.textContent = "Введите название категории";
+      hint.classList.add("error");
+      return;
+    }
+
+    button.disabled = true;
+    try {
+      await api("/categories", {
+        method: "POST",
+        body: JSON.stringify({ type: state.manage.type, name, emoji }),
+      });
+      haptic("success");
+      showToast("Категория сохранена");
+      document.getElementById("catName").value = "";
+      document.getElementById("catEmoji").value = "";
+      await refreshAfterChange();
+    } catch (error) {
+      haptic("error");
+      hint.textContent = error.message;
+      hint.classList.add("error");
+      showToast(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  document.getElementById("catList").addEventListener("click", async (event) => {
+    const editButton = event.target.closest("[data-edit]");
+    if (editButton) {
+      state.manage.editingId = Number(editButton.dataset.edit);
+      renderManageCategories();
+      const input = document.getElementById(`editName-${state.manage.editingId}`);
+      if (input) {
+        input.focus();
+        input.select();
+      }
+      return;
+    }
+
+    const cancelButton = event.target.closest("[data-cancel]");
+    if (cancelButton) {
+      state.manage.editingId = null;
+      renderManageCategories();
+      return;
+    }
+
+    const saveButton = event.target.closest("[data-save]");
+    if (saveButton) {
+      const id = Number(saveButton.dataset.save);
+      const nameInput = document.getElementById(`editName-${id}`);
+      const emojiInput = document.getElementById(`editEmoji-${id}`);
+      const name = nameInput ? nameInput.value.trim() : "";
+      const emoji = emojiInput ? emojiInput.value.trim() : "";
+      if (!name) {
+        showToast("Введите название категории", true);
+        return;
+      }
+      saveButton.disabled = true;
+      try {
+        await api(`/categories/${id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ name, emoji }),
+        });
+        haptic("success");
+        showToast("Категория обновлена");
+        state.manage.editingId = null;
+        await refreshAfterChange();
+      } catch (error) {
+        haptic("error");
+        showToast(error.message, true);
+        saveButton.disabled = false;
+      }
+      return;
+    }
+
+    const deleteButton = event.target.closest("[data-delcat]");
+    if (!deleteButton) return;
+    const id = Number(deleteButton.dataset.delcat);
+    if (!window.confirm("Удалить категорию? Её операции будут перенесены в «прочее».")) {
+      return;
+    }
+    try {
+      await api(`/categories/${id}`, { method: "DELETE" });
+      haptic("warning");
+      showToast("Категория удалена");
+      state.manage.editingId = null;
+      await refreshAfterChange();
+    } catch (error) {
+      haptic("error");
+      showToast(error.message, true);
+    }
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -342,16 +517,34 @@ function historyQuery() {
   return params;
 }
 
-async function loadHistory() {
+async function loadHistory(reset = true) {
+  if (state.history.loading) return;
+  state.history.loading = true;
+  if (reset) {
+    state.history.items = [];
+    state.history.offset = 0;
+  }
   try {
-    const data = await api("/operations?" + historyQuery().toString());
-    renderHistory(data.items, data.totals);
+    const params = historyQuery();
+    params.set("limit", String(state.history.limit));
+    params.set("offset", String(state.history.offset));
+    const data = await api("/operations?" + params.toString());
+    state.history.items = reset
+      ? data.items
+      : state.history.items.concat(data.items);
+    state.history.offset = state.history.items.length;
+    state.history.hasMore = data.items.length === state.history.limit;
+    renderHistory(state.history.items, data.totals);
   } catch (error) {
     showToast(error.message, true);
+  } finally {
+    state.history.loading = false;
   }
 }
 
 function renderHistory(items, totals) {
+  const moreButton = document.getElementById("historyMore");
+  if (moreButton) moreButton.classList.toggle("hidden", !state.history.hasMore);
   const summary = document.getElementById("historySummary");
   summary.innerHTML = `
     <div class="sum-item">
@@ -410,8 +603,13 @@ function setupHistory() {
   });
 
   ["historyStart", "historyEnd"].forEach((id) => {
-    document.getElementById(id).addEventListener("change", loadHistory);
+    document.getElementById(id).addEventListener("change", () => loadHistory());
   });
+
+  const moreButton = document.getElementById("historyMore");
+  if (moreButton) {
+    moreButton.addEventListener("click", () => loadHistory(false));
+  }
 
   document.getElementById("historyList").addEventListener("click", async (event) => {
     const button = event.target.closest("[data-del]");
@@ -684,6 +882,7 @@ function switchTab(name) {
     panel.classList.toggle("active", panel.id === "tab-" + name);
   });
   if (name === "history") loadHistory();
+  if (name === "categories") renderManageCategories();
   if (name === "analytics") loadAnalytics();
 }
 
@@ -708,6 +907,7 @@ async function init() {
   setupTabs();
   setupForm();
   setupHistory();
+  setupCategories();
   setupAnalytics();
 
   const dateInput = document.getElementById("dateInput");

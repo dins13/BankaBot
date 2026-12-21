@@ -33,30 +33,31 @@ load_dotenv(BASE_DIR / ".env")
 
 from database import (  # noqa: E402
     add_operation,
+    delete_category,
     delete_operation,
     get_categories,
+    get_category,
+    get_category_by_id,
     get_category_totals,
     get_operation,
     get_operations,
     get_totals,
     init_db,
+    list_categories,
+    rename_category,
+    upsert_category,
     upsert_user,
 )
-from services import CATEGORY_EMOJI  # noqa: E402
+from services import (  # noqa: E402
+    CATEGORY_EMOJI,
+    ensure_user_categories,
+    normalize_category,
+)
 from webapp.auth import validate_init_data  # noqa: E402
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DEV_MODE = os.getenv("WEBAPP_DEV_MODE", "0").lower() in {"1", "true", "yes", "on"}
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-
-DEFAULT_EXPENSE = [
-    "еда", "продукты", "кафе", "транспорт", "такси", "жильё", "коммуналка",
-    "связь", "развлечения", "здоровье", "одежда", "образование", "подарки",
-    "путешествия", "животные", "прочее",
-]
-DEFAULT_INCOME = [
-    "зарплата", "доход", "бонус", "подработка", "фриланс", "кэшбек", "прочее",
-]
 
 
 @asynccontextmanager
@@ -116,6 +117,17 @@ class OperationIn(BaseModel):
     date: str | None = Field(default=None, description="Дата операции, YYYY-MM-DD")
 
 
+class CategoryIn(BaseModel):
+    type: Literal["expense", "income"]
+    name: str = Field(min_length=1, max_length=64)
+    emoji: str | None = Field(default=None, max_length=16)
+
+
+class CategoryUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    emoji: str | None = Field(default=None, max_length=16)
+
+
 def _parse_day(value: str | None, field: str) -> datetime | None:
     if not value:
         return None
@@ -138,8 +150,18 @@ def _bounds(start: str | None, end: str | None) -> tuple[str | None, str | None]
     return start_s, end_s
 
 
-def _op_dict(row) -> dict:
+async def _emoji_map(user_id: int) -> dict[tuple[str, str], str]:
+    """Соответствие (тип, название) -> эмодзи для пользовательских категорий."""
+    rows = await list_categories(user_id)
+    return {
+        (row["type"], row["name"]): (row["emoji"] or CATEGORY_EMOJI.get(row["name"], "📦"))
+        for row in rows
+    }
+
+
+def _op_dict(row, emojis: dict[tuple[str, str], str] | None = None) -> dict:
     category = row["category"]
+    emoji = (emojis or {}).get((row["type"], category))
     return {
         "id": row["id"],
         "type": row["type"],
@@ -147,7 +169,19 @@ def _op_dict(row) -> dict:
         "category": category,
         "comment": row["comment"],
         "created_at": row["created_at"],
-        "emoji": CATEGORY_EMOJI.get(category, "📦"),
+        "emoji": emoji or CATEGORY_EMOJI.get(category, "📦"),
+    }
+
+
+def _category_dict(row, usage=None) -> dict:
+    count = int(usage["cnt"]) if usage else 0
+    total = round(float(usage["total"]), 2) if usage else 0.0
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "emoji": row["emoji"] or CATEGORY_EMOJI.get(row["name"], "📦"),
+        "count": count,
+        "total": total,
     }
 
 
@@ -285,33 +319,99 @@ async def me(user: dict = Depends(current_user)) -> dict:
 
 @app.get("/api/categories")
 async def categories(user: dict = Depends(current_user)) -> dict:
-    """Существующие категории пользователя + категории по умолчанию."""
-    rows = await get_categories(user["id"])
+    """Категории пользователя по типам с количеством и суммой операций."""
+    user_id = user["id"]
+    await ensure_user_categories(user_id)
+    rows = await list_categories(user_id)
+    used = {
+        (row["type"], row["category"]): row
+        for row in await get_categories(user_id)
+    }
     result: dict[str, list[dict]] = {}
-    for op_type, defaults in (("expense", DEFAULT_EXPENSE), ("income", DEFAULT_INCOME)):
-        used = [row for row in rows if row["type"] == op_type]
+    for op_type in ("expense", "income"):
         items = [
-            {
-                "name": row["category"],
-                "emoji": CATEGORY_EMOJI.get(row["category"], "📦"),
-                "count": int(row["cnt"]),
-                "total": round(float(row["total"]), 2),
-            }
-            for row in used
+            _category_dict(row, used.get((op_type, row["name"])))
+            for row in rows
+            if row["type"] == op_type
         ]
-        known = {item["name"] for item in items}
-        for name in defaults:
-            if name not in known:
-                items.append(
-                    {
-                        "name": name,
-                        "emoji": CATEGORY_EMOJI.get(name, "📦"),
-                        "count": 0,
-                        "total": 0.0,
-                    }
-                )
+        items.sort(key=lambda item: (-item["count"], item["name"]))
         result[op_type] = items
     return result
+
+
+@app.post("/api/categories", status_code=201)
+async def create_category(
+    payload: CategoryIn, user: dict = Depends(current_user)
+) -> dict:
+    """Добавляет новую категорию или обновляет эмодзи существующей."""
+    user_id = user["id"]
+    name = normalize_category(payload.name)
+    if not name:
+        raise HTTPException(status_code=400, detail="Название категории не может быть пустым")
+    emoji = (payload.emoji or "").strip() or CATEGORY_EMOJI.get(name, "📦")
+    await upsert_category(user_id, payload.type, name, emoji, update_emoji=True)
+    row = await get_category(user_id, payload.type, name)
+    usage = next(
+        (
+            item
+            for item in await get_categories(user_id)
+            if item["type"] == payload.type and item["category"] == name
+        ),
+        None,
+    )
+    return _category_dict(row, usage)
+
+
+@app.patch("/api/categories/{cat_id}")
+async def update_category(
+    cat_id: int, payload: CategoryUpdate, user: dict = Depends(current_user)
+) -> dict:
+    """Переименовывает категорию и все её операции, меняет эмодзи."""
+    user_id = user["id"]
+    row = await get_category_by_id(user_id, cat_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Категория не найдена")
+    new_name = normalize_category(payload.name)
+    if not new_name:
+        raise HTTPException(status_code=400, detail="Название категории не может быть пустым")
+    emoji = payload.emoji.strip() if payload.emoji is not None else row["emoji"]
+    if not emoji:
+        emoji = CATEGORY_EMOJI.get(new_name, "📦")
+    moved = await rename_category(user_id, row["type"], row["name"], new_name, emoji)
+    updated = await get_category(user_id, row["type"], new_name)
+    usage = next(
+        (
+            item
+            for item in await get_categories(user_id)
+            if item["type"] == row["type"] and item["category"] == new_name
+        ),
+        None,
+    )
+    result = _category_dict(updated, usage)
+    result["moved_operations"] = moved
+    return result
+
+
+@app.delete("/api/categories/{cat_id}")
+async def remove_category(
+    cat_id: int, user: dict = Depends(current_user)
+) -> dict:
+    """Удаляет категорию, перенося её операции в «прочее»."""
+    user_id = user["id"]
+    row = await get_category_by_id(user_id, cat_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Категория не найдена")
+    if row["name"] == "прочее":
+        raise HTTPException(
+            status_code=400,
+            detail="Нельзя удалить служебную категорию «прочее»",
+        )
+    deleted, moved = await delete_category(
+        user_id, row["type"], row["name"], "прочее", "📦"
+    )
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Категория не найдена")
+    return {"ok": True, "id": cat_id, "moved_operations": moved}
 
 
 @app.get("/api/operations")
@@ -336,8 +436,9 @@ async def list_operations(
         limit=limit,
         offset=offset,
     )
+    emojis = await _emoji_map(user["id"])
     return {
-        "items": [_op_dict(row) for row in rows],
+        "items": [_op_dict(row, emojis) for row in rows],
         "totals": await _summary(user["id"], start_s, end_s),
     }
 
@@ -369,8 +470,11 @@ async def create_operation(
         (payload.comment or "").strip() or None,
         created_at,
     )
+    await upsert_category(
+        user["id"], payload.type, category, CATEGORY_EMOJI.get(category, "📦")
+    )
     row = await get_operation(user["id"], op_id)
-    return _op_dict(row)
+    return _op_dict(row, await _emoji_map(user["id"]))
 
 
 @app.delete("/api/operations/{op_id}")

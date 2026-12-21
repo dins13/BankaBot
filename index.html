@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Сайт-визитка</title>
+<style>
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    font-family: "Segoe UI", Roboto, Arial, sans-serif;
+    line-height: 1.6;
+    color: #222;
+    background: #f5f7fa;
+  }
+  header, main, footer { max-width: 760px; margin: 0 auto; padding: 0 16px; }
+  header { padding-top: 40px; }
+  h1 { margin: 0 0 8px; font-size: 2rem; }
+  h2 { margin-top: 0; font-size: 1.3rem; color: #1d5fbf; }
+  nav { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 20px 0; }
+  nav a { color: #1d5fbf; text-decoration: none; }
+  nav a:hover { text-decoration: underline; }
+  section {
+    background: #fff;
+    border: 1px solid #e1e6ee;
+    border-radius: 8px;
+    padding: 24px;
+    margin-bottom: 16px;
+  }
+  section p:last-child, section ul:last-child { margin-bottom: 0; }
+  footer { padding-bottom: 32px; color: #666; font-size: 0.9rem; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Одинцов Денис Алексеевич</h1>
+</header>
+
+<main>
+  <section id="about">
+    <h2>Кратко о себе</h2>
+    <p><strong>ФИО:</strong> Одинцов Денис Алексеевич<br>
+    <strong>Группа:</strong> 4617<br>
+    <strong>Направление подготовки:</strong> 09.03.03 «Прикладная информатика»<br>
+    <strong>Образовательная программа:</strong> «Прикладной искусственный интеллект и наука о данных»</p>
+  </section>
+
+  <section id="program">
+    <h2>Как я понимаю образовательную программу</h2>
+    <p>Пока что я в начале обучения и не дошёл до основных прикладных дисциплин, поэтому не могу составить чёткое мнение о программе</p>
+    <p>Судя по названию, программа связана с применением искусственного интеллекта и с работой с данными. В ходе учёбы я хочу лучше разобраться, какие задачи решают в этой области и какие возможности она открывает.</p>
+  </section>
+
+  <section id="choice">
+    <h2>Почему я выбрал эту программу</h2>
+    <p>Направление ИИ показалось мне перспективным в текущем состоянии развития IT, поэтому я выбрал это направление</p>
+  </section>
+
+  <section id="plans">
+    <h2>Профессиональные планы</h2>
+    <p>Пока я не выбрал путь после окончания обучения, думаю, было бы интересно работать системным администратором и обслуживать сервера</p>
+    <p>Конкретных долгосрочных целей я пока не поставил. Сейчас я изучаю основы и присматриваюсь к разным направлениям.</p>
+  </section>
+
+  <section id="skills">
+    <h2>Интересы и навыки в IT</h2>
+    <p><strong>Что уже пробовал:</strong></p>
+    <ul>
+      <li>Python на начальном уровне;</li>
+      <li>Git в рамках лабораторных работ;</li>
+      <li>составление промптов для ИИ в рамках лабораторных работ.</li>
+    </ul>
+    <p><strong>Проект:</strong> в рамках дисциплины «Основы проектной деятельности» я делал Telegram-бота для учёта финансов с мини-приложением.</p>
+    <p><strong>Что интересует:</strong> управление серверами и их обслуживание.</p>
+  </section>
+
+  <section id="achievements">
+    <h2>Достижения и мероприятия</h2>
+    <p>Достижений в IT у меня пока нет: я только начинаю свой путь. В дальнейшем планирую участвовать в профильных мероприятиях.</p>
+  </section>
+</main>
+
+</body>
+</html>

@@ -12,15 +12,29 @@ from aiogram.types import (
     WebAppInfo,
 )
 
-from database import add_operation, delete_operation, get_operation, upsert_user
+from database import (
+    add_operation,
+    delete_category,
+    delete_operation,
+    get_categories,
+    get_category,
+    get_operation,
+    list_categories,
+    rename_category,
+    upsert_category,
+    upsert_user,
+)
 from services import (
     build_balance_report,
     build_categories_report,
+    build_operations_list,
     build_period_report,
     build_stats_report,
     category_emoji,
+    ensure_user_categories,
     fmt_dt,
     fmt_money,
+    normalize_category,
     parse_operation,
     start_of_day,
     start_of_month,
@@ -50,8 +64,14 @@ HELP_TEXT = (
     "• /year — траты за год\n"
     "• /stats — статистика за месяц\n"
     "• /categories — расходы по категориям за месяц\n"
+    "• /cats — список и управление категориями\n"
+    "• /addcat еда — добавить категорию расхода\n"
+    "• /addcat +зарплата — добавить категорию дохода\n"
+    "• /renamecat еда продукты — переименовать категорию\n"
+    "• /delcat еда — удалить категорию\n"
     "• /period 2026-10-01 2026-10-12 — произвольный период\n"
     "• /balance — общий баланс\n"
+    "• /operations — полный список операций с номерами\n"
     "• /del 5 — удалить операцию №5\n"
     "• /app — открыть мини-приложение"
 )
@@ -73,6 +93,12 @@ async def _save_operation(message: Message, parsed: dict) -> None:
         parsed["category"],
         parsed["comment"],
         parsed.get("date"),
+    )
+    await upsert_category(
+        user.id,
+        parsed["type"],
+        parsed["category"],
+        category_emoji(parsed["category"]),
     )
     emoji = "💸" if parsed["type"] == "expense" else "💰"
     label = "Расход" if parsed["type"] == "expense" else "Доход"
@@ -284,10 +310,176 @@ async def cmd_categories(message: Message):
     await message.answer(report)
 
 
+# ---------------------------------------------------------------------------
+# Управление категориями
+# ---------------------------------------------------------------------------
+
+def _category_arg(raw: str) -> tuple[str, str | None]:
+    """Разбирает аргумент команды: 'еда 🍔' -> ('еда', '🍔')."""
+    parts = raw.split()
+    if not parts:
+        return "", None
+    return parts[0], (parts[1] if len(parts) > 1 else None)
+
+
+def _split_category_type(name: str) -> tuple[str, str]:
+    """Определяет тип категории по префиксу '+' (доход) или без него (расход)."""
+    if name.startswith("+"):
+        return "income", name[1:]
+    return "expense", name
+
+
+async def _touch_user(message: Message) -> int:
+    user = message.from_user
+    await upsert_user(user.id, user.username, user.first_name)
+    return user.id
+
+
+@router.message(Command("cats", "mycats"))
+async def cmd_cats(message: Message):
+    """Показывает категории расходов и доходов с возможностью управления."""
+    user_id = await _touch_user(message)
+    await ensure_user_categories(user_id)
+    rows = await list_categories(user_id)
+    used = {
+        (row["type"], row["category"]): row
+        for row in await get_categories(user_id)
+    }
+
+    lines = ["🗂 Ваши категории"]
+    for op_type, title in (("expense", "💸 Расходы"), ("income", "💰 Доходы")):
+        items = sorted(
+            (row for row in rows if row["type"] == op_type),
+            key=lambda row: row["name"],
+        )
+        lines.append(f"\n{title}:")
+        if not items:
+            lines.append("— пока нет")
+            continue
+        for row in items:
+            usage = used.get((op_type, row["name"]))
+            suffix = f" — {int(usage['cnt'])} опер." if usage else ""
+            emoji = row["emoji"] or category_emoji(row["name"])
+            lines.append(f"{emoji} {row['name']}{suffix}")
+
+    lines.append("\nДобавить: /addcat еда или /addcat +зарплата")
+    lines.append("Переименовать: /renamecat еда продукты")
+    lines.append("Удалить: /delcat еда")
+    await message.answer("\n".join(lines))
+
+
+@router.message(Command("addcat"))
+async def cmd_addcat(message: Message):
+    raw = _args(message)
+    if not raw:
+        await message.answer(
+            "Формат: `/addcat еда` — категория расхода, "
+            "`/addcat +зарплата` — категория дохода.\n"
+            "Можно указать эмодзи: `/addcat еда 🍔`.",
+            parse_mode="Markdown",
+        )
+        return
+
+    name, emoji = _category_arg(raw)
+    cat_type, name = _split_category_type(name)
+    name = normalize_category(name)
+    if not name:
+        await message.answer("Название категории не может быть пустым.")
+        return
+
+    user_id = await _touch_user(message)
+    emoji = (emoji or category_emoji(name)).strip()
+    await upsert_category(user_id, cat_type, name, emoji, update_emoji=True)
+    title = "расхода" if cat_type == "expense" else "дохода"
+    await message.answer(f"✅ Категория {title} {emoji} {name} сохранена.")
+
+
+@router.message(Command("renamecat"))
+async def cmd_renamecat(message: Message):
+    parts = _args(message).split()
+    if len(parts) < 2:
+        await message.answer(
+            "Формат: `/renamecat еда продукты`\n"
+            "Для категории дохода: `/renamecat +зарплата оклад`",
+            parse_mode="Markdown",
+        )
+        return
+
+    old_raw, new_raw = parts[0], parts[1]
+    emoji = parts[2] if len(parts) > 2 else None
+    cat_type, old_raw = _split_category_type(old_raw)
+    old_name = normalize_category(old_raw)
+    new_name = normalize_category(new_raw)
+    if not old_name or not new_name:
+        await message.answer("Названия категорий не могут быть пустыми.")
+        return
+
+    user_id = await _touch_user(message)
+    await ensure_user_categories(user_id)
+    row = await get_category(user_id, cat_type, old_name)
+    if not row:
+        await message.answer(
+            f"Категория «{old_name}» не найдена. Посмотреть список: /cats"
+        )
+        return
+
+    moved = await rename_category(user_id, cat_type, old_name, new_name, emoji)
+    text = f"✅ Категория «{old_name}» переименована в «{new_name}»."
+    if moved:
+        text += f"\nОбновлено операций: {moved}."
+    await message.answer(text)
+
+
+@router.message(Command("delcat"))
+async def cmd_delcat(message: Message):
+    raw = _args(message)
+    if not raw:
+        await message.answer(
+            "Формат: `/delcat еда`\n"
+            "Для категории дохода: `/delcat +зарплата`",
+            parse_mode="Markdown",
+        )
+        return
+
+    name, _ = _category_arg(raw)
+    cat_type, name = _split_category_type(name)
+    name = normalize_category(name)
+    if not name:
+        await message.answer("Название категории не может быть пустым.")
+        return
+    if name == "прочее":
+        await message.answer("Служебную категорию «прочее» удалить нельзя.")
+        return
+
+    user_id = await _touch_user(message)
+    await ensure_user_categories(user_id)
+    row = await get_category(user_id, cat_type, name)
+    if not row:
+        await message.answer(f"Категория «{name}» не найдена. Список: /cats")
+        return
+
+    deleted, moved = await delete_category(user_id, cat_type, name, "прочее", "📦")
+    if not deleted:
+        await message.answer(f"Категория «{name}» не найдена.")
+        return
+    text = f"🗑 Категория «{name}» удалена."
+    if moved:
+        text += f"\n{moved} операций перенесены в «прочее»."
+    await message.answer(text)
+
+
 @router.message(Command("balance"))
 async def cmd_balance(message: Message):
     report = await build_balance_report(message.from_user.id)
     await message.answer(report)
+
+
+@router.message(Command("operations", "list"))
+async def cmd_operations(message: Message):
+    """Отправляет полный список операций с номерами (по частям)."""
+    chunks = await build_operations_list(message.from_user.id)
+    for chunk in chunks:
+        await message.answer(chunk)
 
 
 # ---------------------------------------------------------------------------

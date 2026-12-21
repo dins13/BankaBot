@@ -33,6 +33,26 @@ CREATE TABLE IF NOT EXISTS operations (
 
 CREATE INDEX IF NOT EXISTS idx_operations_user_time
     ON operations (user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS categories (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    type       TEXT NOT NULL CHECK (type IN ('expense', 'income')),
+    name       TEXT NOT NULL,
+    emoji      TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (user_id, type, name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_categories_user
+    ON categories (user_id, type);
+
+CREATE TABLE IF NOT EXISTS user_settings (
+    user_id INTEGER NOT NULL,
+    key     TEXT NOT NULL,
+    value   TEXT,
+    PRIMARY KEY (user_id, key)
+);
 """
 
 
@@ -231,4 +251,173 @@ async def get_categories(user_id: int) -> list[sqlite3.Row]:
         ORDER BY cnt DESC, category ASC
         """,
         (user_id,),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Репозиторий: настраиваемые категории
+# ---------------------------------------------------------------------------
+
+async def list_categories(user_id: int) -> list[sqlite3.Row]:
+    """Список сохранённых категорий пользователя (расходы и доходы)."""
+    return await fetchall(
+        "SELECT * FROM categories WHERE user_id = ? ORDER BY type, name",
+        (user_id,),
+    )
+
+
+async def get_category(
+    user_id: int, cat_type: str, name: str
+) -> sqlite3.Row | None:
+    return await fetchone(
+        "SELECT * FROM categories WHERE user_id = ? AND type = ? AND name = ?",
+        (user_id, cat_type, name),
+    )
+
+
+async def get_category_by_id(user_id: int, cat_id: int) -> sqlite3.Row | None:
+    return await fetchone(
+        "SELECT * FROM categories WHERE user_id = ? AND id = ?",
+        (user_id, cat_id),
+    )
+
+
+async def upsert_category(
+    user_id: int,
+    cat_type: str,
+    name: str,
+    emoji: str | None = None,
+    update_emoji: bool = False,
+) -> None:
+    """Добавляет категорию.
+
+    По умолчанию существующая категория не меняется (update_emoji=False),
+    чтобы при сохранении операций не затирать выбранный пользователем эмодзи.
+    """
+    if update_emoji:
+        query = """
+            INSERT INTO categories (user_id, type, name, emoji, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, type, name) DO UPDATE SET emoji = excluded.emoji
+        """
+    else:
+        query = """
+            INSERT INTO categories (user_id, type, name, emoji, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, type, name) DO NOTHING
+        """
+    await execute(query, (user_id, cat_type, name, emoji, now_iso()))
+
+
+async def rename_category(
+    user_id: int,
+    cat_type: str,
+    old_name: str,
+    new_name: str,
+    emoji: str | None = None,
+) -> int:
+    """Переименовывает категорию и все её операции.
+
+    Возвращает количество операций, у которых изменилась категория.
+    """
+    def _run() -> int:
+        with _connect() as conn:
+            existing = conn.execute(
+                "SELECT emoji FROM categories WHERE user_id = ? AND type = ? AND name = ?",
+                (user_id, cat_type, old_name),
+            ).fetchone()
+            final_emoji = emoji if emoji is not None else (
+                existing["emoji"] if existing else None
+            )
+            cur = conn.execute(
+                """
+                UPDATE operations SET category = ?
+                WHERE user_id = ? AND type = ? AND category = ?
+                """,
+                (new_name, user_id, cat_type, old_name),
+            )
+            moved = cur.rowcount
+            conn.execute(
+                "DELETE FROM categories WHERE user_id = ? AND type = ? AND name = ?",
+                (user_id, cat_type, old_name),
+            )
+            conn.execute(
+                """
+                INSERT INTO categories (user_id, type, name, emoji, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, type, name) DO UPDATE SET
+                    emoji = COALESCE(excluded.emoji, categories.emoji)
+                """,
+                (user_id, cat_type, new_name, final_emoji, now_iso()),
+            )
+            conn.commit()
+            return moved
+
+    return await asyncio.to_thread(_run)
+
+
+async def delete_category(
+    user_id: int,
+    cat_type: str,
+    name: str,
+    fallback: str = "прочее",
+    fallback_emoji: str = "📦",
+) -> tuple[bool, int]:
+    """Удаляет категорию, перенося её операции в fallback-категорию.
+
+    Возвращает (найдена ли категория, сколько операций перенесено).
+    """
+    def _run() -> tuple[bool, int]:
+        with _connect() as conn:
+            row = conn.execute(
+                "SELECT id FROM categories WHERE user_id = ? AND type = ? AND name = ?",
+                (user_id, cat_type, name),
+            ).fetchone()
+            if not row:
+                return False, 0
+            moved = 0
+            if name != fallback:
+                cur = conn.execute(
+                    """
+                    UPDATE operations SET category = ?
+                    WHERE user_id = ? AND type = ? AND category = ?
+                    """,
+                    (fallback, user_id, cat_type, name),
+                )
+                moved = cur.rowcount
+                if moved:
+                    conn.execute(
+                        """
+                        INSERT INTO categories (user_id, type, name, emoji, created_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(user_id, type, name) DO NOTHING
+                        """,
+                        (user_id, cat_type, fallback, fallback_emoji, now_iso()),
+                    )
+            conn.execute(
+                "DELETE FROM categories WHERE user_id = ? AND type = ? AND name = ?",
+                (user_id, cat_type, name),
+            )
+            conn.commit()
+            return True, moved
+
+    return await asyncio.to_thread(_run)
+
+
+async def get_setting(user_id: int, key: str) -> str | None:
+    row = await fetchone(
+        "SELECT value FROM user_settings WHERE user_id = ? AND key = ?",
+        (user_id, key),
+    )
+    return row["value"] if row else None
+
+
+async def set_setting(user_id: int, key: str, value: str) -> None:
+    await execute(
+        """
+        INSERT INTO user_settings (user_id, key, value)
+        VALUES (?, ?, ?)
+        ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value
+        """,
+        (user_id, key, value),
     )

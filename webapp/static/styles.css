@@ -272,6 +272,140 @@ select {
   color: var(--muted);
 }
 
+/* ------------------------------------------------------------------ */
+/* Управление категориями                                              */
+/* ------------------------------------------------------------------ */
+
+.cat-form {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.cat-form #catName {
+  flex: 1;
+  min-width: 0;
+}
+
+.cat-form #catEmoji {
+  width: 64px;
+  flex: none;
+  text-align: center;
+}
+
+.cat-form .primary {
+  width: auto;
+  flex: none;
+  padding: 0 16px;
+  font-size: 14px;
+  border-radius: 12px;
+}
+
+.cat-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cat-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  padding: 10px 12px;
+  animation: fade-in 0.2s ease;
+}
+
+.cat-emoji {
+  width: 38px;
+  height: 38px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: var(--card-2);
+  border-radius: 12px;
+  font-size: 18px;
+}
+
+.cat-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.cat-name {
+  font-weight: 600;
+  font-size: 14.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cat-meta {
+  color: var(--muted);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cat-edit,
+.cat-del,
+.cat-save,
+.cat-cancel {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.cat-edit:active,
+.cat-save:active {
+  background: rgba(61, 139, 255, 0.16);
+  color: var(--accent);
+}
+
+.cat-del:active,
+.cat-cancel:active {
+  background: rgba(255, 107, 107, 0.16);
+  color: var(--expense);
+}
+
+.cat-item.editing {
+  flex-wrap: wrap;
+}
+
+.cat-edit-emoji {
+  width: 56px;
+  flex: none;
+  text-align: center;
+  padding: 10px 6px;
+}
+
+.cat-edit-name {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+}
+
+.cat-actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+
 .primary {
   width: 100%;
   border: 0;
@@ -483,6 +617,24 @@ select {
 .op-del:active {
   background: rgba(255, 107, 107, 0.16);
   color: var(--expense);
+}
+
+.secondary {
+  width: 100%;
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  padding: 12px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.secondary:active {
+  background: var(--card-2);
 }
 
 .empty {
